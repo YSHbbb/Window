@@ -1,5 +1,4 @@
-﻿using DevExpress.Xpf.WindowsUI.Internal;
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -7,30 +6,30 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 
-namespace WpfCadDemo
+namespace WpfCadDemo.Geometry
 {
-    public sealed class OuterFrameDrawable :
-     ICadDrawable,
-     IHitTestable,
-     ISelectable
+    public sealed class OuterFrameDrawable1 :
+   ICadDrawable,
+   IHitTestable,
+   ISelectable
     {
         public Rect WorldBounds { get; }
 
         public bool IsSelected { get; set; }
 
         private static readonly Pen NormalPen =
-            new Pen(Brushes.Black, 5);
+            new Pen(Brushes.Black, 2);
 
         private static readonly Pen SelectedPen =
             new Pen(Brushes.OrangeRed, 2);
 
-        static OuterFrameDrawable()
+        static OuterFrameDrawable1()
         {
             NormalPen.Freeze();
             SelectedPen.Freeze();
         }
 
-        public OuterFrameDrawable(Rect worldBounds)
+        public OuterFrameDrawable1(Rect worldBounds)
         {
             WorldBounds = worldBounds;
         }
@@ -58,7 +57,4 @@ namespace WpfCadDemo
             return r.Contains(world);
         }
     }
-
-
-
 }
