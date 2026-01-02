@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using WpfCadDemo.Geometry;
 
 namespace WpfCadDemo
 {
@@ -17,55 +18,27 @@ namespace WpfCadDemo
     {
         #region Fields
 
-        private readonly VisualCollection _children;
-        private readonly DrawingVisual _gridVisual;
-        private readonly DrawingVisual _modelVisual;
-        private readonly DrawingVisual _overlayVisual;
+        private readonly List<CadObject> _objects = new();
 
-        private readonly List<ICadDrawable> _drawables = new();
+        private Matrix _w2s = Matrix.Identity;
+        private Matrix _s2w = Matrix.Identity;
 
-        private Matrix _view = Matrix.Identity;
-        private double _lastScale = 1.0;
+        private double _zoom = 1.0;
+        private Vector _pan = new(300, 300);
 
         private bool _isPanning;
-        private Point _lastMouse;
+        private Point _lastMouseScreen;
 
-        private ISelectable? _selected;
+        private CadObject? _activeObject;
+        private GripType _activeGrip = GripType.None;
+
+        private const double SnapTolerance = 8; // 世界坐标
 
         #endregion
 
         #region Background
 
-        public static readonly DependencyProperty BackgroundProperty =
-            DependencyProperty.Register(
-                nameof(Background),
-                typeof(Brush),
-                typeof(CadCanvas),
-                new FrameworkPropertyMetadata(
-                    Brushes.White,
-                    FrameworkPropertyMetadataOptions.AffectsRender,
-                    (_, __) => ((CadCanvas)_).RedrawGrid()));
-
-        public Brush Background
-        {
-            get => (Brush)GetValue(BackgroundProperty);
-            set => SetValue(BackgroundProperty, value);
-        }
-
-        #endregion
-
-        #region Pens
-
-        private static readonly Pen AxisPen = CreatePen(Brushes.Gray, 1);
-        private static readonly Pen OriginXPen = CreatePen(Brushes.Red, 2);
-        private static readonly Pen OriginYPen = CreatePen(Brushes.Green, 2);
-
-        private static Pen CreatePen(Brush b, double px)
-        {
-            var p = new Pen(b, px);
-            p.Freeze();
-            return p;
-        }
+        public Brush Background { get; set; } = Brushes.White;
 
         #endregion
 
@@ -74,228 +47,267 @@ namespace WpfCadDemo
         public CadCanvas()
         {
             Focusable = true;
-            FocusVisualStyle = null;
-
-            _children = new VisualCollection(this);
-
-            _gridVisual = new DrawingVisual();
-            _modelVisual = new DrawingVisual();
-            _overlayVisual = new DrawingVisual();
-
-            _children.Add(_gridVisual);
-            _children.Add(_modelVisual);
-            _children.Add(_overlayVisual);
-
             ClipToBounds = true;
 
-            Loaded += (_, __) => ResetView();
-            SizeChanged += (_, __) => RedrawAll();
-        }
-
-        #endregion
-
-        #region Visual Overrides
-
-        protected override int VisualChildrenCount => _children.Count;
-
-        protected override Visual GetVisualChild(int index)
-        {
-            if (index < 0 || index >= _children.Count)
-                throw new ArgumentOutOfRangeException();
-            return _children[index];
-        }
-
-        #endregion
-
-        #region Coordinate
-
-        private Point W2S(Point p) => _view.Transform(p);
-
-        private Point S2W(Point p)
-        {
-            Matrix inv = _view;
-            inv.Invert();
-            return inv.Transform(p);
-        }
-
-        #endregion
-
-        #region Mouse
-
-        protected override void OnMouseDown(MouseButtonEventArgs e)
-        {
-            base.OnMouseDown(e);
-            Focus();
-
-            if (e.MiddleButton == MouseButtonState.Pressed)
-            {
-                _isPanning = true;
-                _lastMouse = e.GetPosition(this);
-                CaptureMouse();
-                Cursor = Cursors.SizeAll;
-            }
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-
-            if (_isPanning)
-            {
-                Point cur = e.GetPosition(this);
-                Vector delta = cur - _lastMouse;
-
-                _view.Translate(delta.X, delta.Y);
-                _lastMouse = cur;
-
-                RedrawGrid();
-                RedrawModel();
-            }
-        }
-
-        protected override void OnMouseUp(MouseButtonEventArgs e)
-        {
-            base.OnMouseUp(e);
-
-            _isPanning = false;
-            ReleaseMouseCapture();
-            Cursor = Cursors.Arrow;
-        }
-
-        protected override void OnMouseWheel(MouseWheelEventArgs e)
-        {
-            base.OnMouseWheel(e);
-            Focus();
-
-            double zoom = e.Delta > 0 ? 1.1 : 0.9;
-            Point mouse = e.GetPosition(this);
-
-            double newScale = _view.M11 * zoom;
-            if (newScale < 0.05 || newScale > 200) return;
-
-            _view.ScaleAt(zoom, zoom, mouse.X, mouse.Y);
-
-            RedrawGrid();
-            RedrawModel();
-        }
-
-        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
-        {
-            base.OnMouseLeftButtonDown(e);
-
-            Point world = S2W(e.GetPosition(this));
-
-            foreach (var d in _drawables.OfType<IHitTestable>())
-            {
-                if (d.HitTest(world, 6))
-                {
-                    SetSelected(d as ISelectable);
-                    return;
-                }
-            }
-
-            SetSelected(null);
-        }
-
-        #endregion
-
-        #region Selection
-
-        private void SetSelected(ISelectable? sel)
-        {
-            if (_selected == sel) return;
-
-            if (_selected != null)
-                _selected.IsSelected = false;
-
-            _selected = sel;
-
-            if (_selected != null)
-                _selected.IsSelected = true;
-
-            RedrawModel();
-        }
-
-        #endregion
-
-        #region Rendering
-
-        private void RedrawAll()
-        {
-            RedrawGrid();
-            RedrawModel();
-            RedrawOverlay();
-        }
-
-        private void RedrawGrid()
-        {
-            using var dc = _gridVisual.RenderOpen();
-
-            dc.DrawRectangle(
-                Background ?? Brushes.Transparent,
-                null,
-                new Rect(0, 0, ActualWidth, ActualHeight));
-
-            Point origin = W2S(new Point(0, 0));
-
-            dc.DrawLine(AxisPen,
-                new Point(-100000, origin.Y),
-                new Point(100000, origin.Y));
-
-            dc.DrawLine(AxisPen,
-                new Point(origin.X, -100000),
-                new Point(origin.X, 100000));
-
-            dc.DrawLine(OriginXPen,
-                new Point(origin.X - 6, origin.Y),
-                new Point(origin.X + 6, origin.Y));
-
-            dc.DrawLine(OriginYPen,
-                new Point(origin.X, origin.Y - 6),
-                new Point(origin.X, origin.Y + 6));
-        }
-
-        private void RedrawModel()
-        {
-            using var dc = _modelVisual.RenderOpen();
-
-            foreach (var d in _drawables)
-                d.Draw(dc, _view);
-        }
-
-        private void RedrawOverlay()
-        {
-            using var dc = _overlayVisual.RenderOpen();
-            // 未来：尺寸、命中高亮、编辑状态
+            MouseWheel += OnMouseWheel;
+            MouseMove += OnMouseMove;
+            MouseDown += OnMouseDown;
+            MouseUp += OnMouseUp;
         }
 
         #endregion
 
         #region Public API
 
-        public void ResetView()
+        public void AddObject(CadObject obj)
         {
-            _view = Matrix.Identity;
-            _view.Translate(ActualWidth / 2, ActualHeight / 2);
-            _lastScale = _view.M11;
-            RedrawAll();
-        }
-
-        public void AddDrawable(ICadDrawable d)
-        {
-            _drawables.Add(d);
-            RedrawModel();
+            _objects.Add(obj);
+            InvalidateVisual();
         }
 
         public void Clear()
         {
-            _drawables.Clear();
-            _selected = null;
-            RedrawModel();
+            _objects.Clear();
+            _activeObject = null;
+            _activeGrip = GripType.None;
+            InvalidateVisual();
+        }
+
+        public void ResetView()
+        {
+            _zoom = 1.0;
+            _pan = new Vector(ActualWidth / 2, ActualHeight / 2);
+            InvalidateVisual();
+        }
+
+        #endregion
+
+        #region Rendering
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            dc.DrawRectangle(
+                Background,
+                null,
+                new Rect(0, 0, ActualWidth, ActualHeight));
+
+            UpdateMatrix();
+
+            DrawAxis(dc);
+
+            foreach (var obj in _objects)
+                obj.Draw(dc, _w2s);
+        }
+
+        private void UpdateMatrix()
+        {
+            _w2s = Matrix.Identity;
+            _w2s.Scale(_zoom, _zoom);
+            _w2s.Translate(_pan.X, _pan.Y);
+
+            _s2w = _w2s;
+            _s2w.Invert();
+        }
+
+        private void DrawAxis(DrawingContext dc)
+        {
+            Point o = _w2s.Transform(new Point(0, 0));
+
+            var pen = new Pen(Brushes.LightGray, 1);
+            pen.Freeze();
+
+            dc.DrawLine(pen, new Point(0, o.Y), new Point(ActualWidth, o.Y));
+            dc.DrawLine(pen, new Point(o.X, 0), new Point(o.X, ActualHeight));
+        }
+
+        #endregion
+
+        #region Mouse
+
+        private void OnMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            const double zoomStep = 1.1;
+
+            double scale = e.Delta > 0 ? zoomStep : 1 / zoomStep;
+            double newZoom = Math.Clamp(_zoom * scale, 0.15, 100);
+
+            if (Math.Abs(newZoom - _zoom) < 0.00001)
+                return;
+
+            Point mouseScreen = e.GetPosition(this);
+
+            // 鼠标对应的世界坐标（旧）
+            Point mouseWorld = _s2w.Transform(mouseScreen);
+
+            // 更新缩放
+            _zoom = newZoom;
+            UpdateMatrix();
+
+            // 新矩阵下世界点的屏幕位置
+            Point mouseScreenAfter = _w2s.Transform(mouseWorld);
+
+            // 平移补偿，保持鼠标为缩放中心
+            _pan += mouseScreen - mouseScreenAfter;
+
+            UpdateMatrix();
+            InvalidateVisual();
+        }
+
+        private void OnMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            Focus();
+
+            Point screen = e.GetPosition(this);
+            Point world = _s2w.Transform(screen);
+
+            if (e.MiddleButton == MouseButtonState.Pressed)
+            {
+                _isPanning = true;
+                _lastMouseScreen = screen;
+                CaptureMouse();
+                Cursor = Cursors.SizeAll;
+                return;
+            }
+
+            if (e.LeftButton == MouseButtonState.Pressed)
+            {
+                _activeObject = null;
+                _activeGrip = GripType.None;
+
+                // 命中优先级：后画的在上
+                for (int i = _objects.Count - 1; i >= 0; i--)
+                {
+                    var obj = _objects[i];
+                    var grip = obj.HitGrip(world);
+                    if (grip != GripType.None)
+                    {
+                        _activeObject = obj;
+                        _activeGrip = grip;
+                        break;
+                    }
+                }
+
+                foreach (var obj in _objects)
+                    obj.IsSelected = obj == _activeObject;
+
+                _activeObject?.OnMouseDown(world, _activeGrip);
+
+                CaptureMouse();
+                InvalidateVisual();
+            }
+        }
+
+        private void OnMouseMove(object sender, MouseEventArgs e)
+        {
+            Point screen = e.GetPosition(this);
+            Point world = _s2w.Transform(screen);
+
+            if (_isPanning)
+            {
+                Vector delta = screen - _lastMouseScreen;
+                _pan += delta;
+                _lastMouseScreen = screen;
+                InvalidateVisual();
+                return;
+            }
+
+            if (_activeObject != null && _activeGrip != GripType.None)
+            {
+                Vector rawDelta = world - _activeObject.LastWorld;
+
+                Vector snapped = ApplySnap(
+                    _activeObject,
+                    _activeGrip,
+                    _activeObject.LastWorld,
+                    rawDelta);
+
+                Point newWorld = _activeObject.LastWorld + snapped;
+
+                _activeObject.OnMouseMove(newWorld);
+
+                Cursor = _activeObject.Cursor;
+                InvalidateVisual();
+                return;
+            }
+
+            // Hover 命中（仅用于 Cursor）
+            Cursor = Cursors.Arrow;
+
+            for (int i = _objects.Count - 1; i >= 0; i--)
+            {
+                var obj = _objects[i];
+                var grip = obj.HitGrip(world);
+                if (grip != GripType.None)
+                {
+                    Cursor = obj.Cursor;
+                    break;
+                }
+            }
+        }
+
+        private void OnMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            _isPanning = false;
+
+            _activeObject?.OnMouseUp();
+            _activeObject = null;
+            _activeGrip = GripType.None;
+
+            ReleaseMouseCapture();
+            Cursor = Cursors.Arrow;
+        }
+
+        #endregion
+
+        #region Snap
+
+        private Vector ApplySnap(
+            CadObject target,
+            GripType grip,
+            Point originWorld,
+            Vector delta)
+        {
+            foreach (var obj in _objects)
+            {
+                if (obj == target) continue;
+                if (obj is not ISnapProvider provider) continue;
+
+                foreach (var line in provider.GetSnapLines())
+                {
+                    // 垂直吸附（左右拉伸）
+                    if (line.IsVertical &&
+                        (grip == GripType.Left || grip == GripType.Right))
+                    {
+                        double x = originWorld.X + delta.X;
+                        double dx = line.Value - x;
+
+                        if (Math.Abs(dx) <= SnapTolerance)
+                            return new Vector(delta.X + dx, delta.Y);
+                    }
+
+                    // 水平吸附（上下拉伸）
+                    if (!line.IsVertical &&
+                        (grip == GripType.Top || grip == GripType.Bottom))
+                    {
+                        double y = originWorld.Y + delta.Y;
+                        double dy = line.Value - y;
+
+                        if (Math.Abs(dy) <= SnapTolerance)
+                            return new Vector(delta.X, delta.Y + dy);
+                    }
+                }
+            }
+
+            return delta;
         }
 
         #endregion
     }
+
+
+
+
+
 
 
 

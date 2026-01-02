@@ -1,4 +1,5 @@
 ﻿using System.Windows;
+using System.Windows.Controls;
 using WpfCadDemo.Geometry;
 
 namespace WpfCadDemo
@@ -23,21 +24,19 @@ namespace WpfCadDemo
             //        new Point(-1000, -500),
             //        new Point(800, 1200),
             //        pen));
-            var frame = new OuterFrameDrawable1(new Rect(0, 0, 1200, 1500));
-            var frame1 = new OuterFrameDrawable1(new Rect(-1200, 0, 1200, 1500));
-            var frame2 = new OuterFrameDrawable1(new Rect(0, -1500, 1200, 1500));
-            var frame3 = new OuterFrameDrawable1(new Rect(-1200, -1500, 1200, 1500));
+            MyCadCanvas.AddObject(new WindowFrame(new Rect(0, 0, 1200, 1500)));
 
-            MyCadCanvas.AddDrawable(frame);
-            MyCadCanvas.AddDrawable(frame1);
-            MyCadCanvas.AddDrawable(frame2);
-            MyCadCanvas.AddDrawable(frame3);
+
+
+
+
+
 
         }
 
         private void BtnReset_Click(object sender, RoutedEventArgs e)
         {
-           MyCadCanvas.Clear();
+           // MyCadCanvas.Clear();
 
 
 
